@@ -3,7 +3,6 @@
 import { AppShell, Group, NavLink } from "@mantine/core";
 import { Suspense } from "react";
 import { useDisclosure, useMediaQuery } from "@mantine/hooks";
-import { IconChevronRight, IconGauge } from "@tabler/icons-react";
 
 export default function MainLayout({
   children,
@@ -56,32 +55,9 @@ export default function MainLayout({
       </AppShell.Header>
 
       <AppShell.Navbar p="md">
-        {/* <NavLink
-          href="/main/uploadPage"
-          label="上传文件"
-          rightSection={
-            <IconChevronRight
-              size="0.8rem"
-              stroke={1.5}
-              className="mantine-rotate-rtl"
-            />
-          }
-        /> */}
-        {/* <NavLink
-          href="#"
-          label="订单"
-          leftSection={<IconGauge size="1rem" stroke={1.5} />}
-          rightSection={
-            <IconChevronRight
-              size="0.8rem"
-              stroke={1.5}
-              className="mantine-rotate-rtl"
-            />
-          }
-        > */}
         <NavLink href="/main/setOrder" label="创建订单" />
         <NavLink href="/main/orderList" label="订单列表" />
-        {/* </NavLink> */}
+        <NavLink href="/main/uploadPage" label="上传数据" />
       </AppShell.Navbar>
       <AppShell.Main style={{ overflow: "auto" }}>
         <Suspense fallback={<div>Loading...</div>}>{children}</Suspense>
