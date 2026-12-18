@@ -94,11 +94,22 @@ const PushDatePage = () => {
         };
 
         xhr.onerror = () => {
-          resolve({ ok: false, status: 0, body: {} });
+          resolve({
+            ok: false,
+            status: 0,
+            body: {
+              message:
+                "上传连接中断，请检查网络或关闭代理/VPN后重试",
+            },
+          });
         };
 
         xhr.onabort = () => {
-          resolve({ ok: false, status: 0, body: {} });
+          resolve({
+            ok: false,
+            status: 0,
+            body: { message: "上传已取消" },
+          });
         };
 
         xhr.send(formData);
