@@ -4,37 +4,35 @@ import React, { useEffect, useState } from "react";
 import { Collapse, List, Button, message } from "antd";
 import { useRouter } from "next/navigation";
 import Loading from "@/app/components/loading";
-import { useForm } from "antd/es/form/Form";
 
 const OrderList: React.FC = () => {
   const [fileNames, setFileNames] = useState<string[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const router = useRouter();
-  const [form] = useForm();
 
   // 获取文件名列表
-  const fetchFileNames = async (directory: string) => {
+  const fetchFileNames = async () => {
     setLoading(true);
 
     try {
-      const response = await fetch(
-        `/api/getOrderList?directory=${encodeURIComponent(directory)}`
-      );
+      const response = await fetch("/api/getOrderList");
       const data = await response.json();
-      console.log(data);
 
       if (response.ok) {
         setFileNames(data);
+      } else {
+        message.error(data.error || "读取订单列表失败");
       }
-    } catch (err: any) {
-      message.error("Error fetching data", err);
+    } catch (err) {
+      console.error("Error fetching order list:", err);
+      message.error("读取订单列表失败");
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchFileNames("/DateBase/orders");
+    fetchFileNames();
   }, []);
 
   // 分组数据：按客户名字

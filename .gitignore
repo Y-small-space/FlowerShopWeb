@@ -2,9 +2,15 @@
 
 # dependencies
 /node_modules
+/.npm-cache/
 /.pnp
 .pnp.js
 .yarn/install-state.gz
+
+# local runtime data
+/data/
+/uploads/
+/backups/
 
 # testing
 /coverage
@@ -26,7 +32,9 @@ yarn-debug.log*
 yarn-error.log*
 
 # local env files
-.env*.local
+.env
+.env.*
+!.env.example
 
 # vercel
 .vercel
@@ -34,5 +42,3 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
-
-.env.local

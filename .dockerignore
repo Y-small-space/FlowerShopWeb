@@ -1,0 +1,12 @@
+.git
+.gitignore
+.next
+.npm-cache
+node_modules
+data
+uploads
+backups
+.env
+.env.*
+!.env.example
+npm-debug.log*

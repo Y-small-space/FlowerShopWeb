@@ -1,5 +1,5 @@
 "use client";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Input, Form, Space, Select, message, Row, Col } from "antd";
 import {
   MinusCircleOutlined,
@@ -8,127 +8,219 @@ import {
 } from "@ant-design/icons";
 import { Text } from "@mantine/core";
 import Loading from "@/app/components/loading";
-import { redirect, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { throttle } from "lodash";
 
-const now = new Date();
-const year = now.getFullYear();
-const month = now.getMonth() + 1;
-const day = now.getDate();
-const { Option } = Select;
+interface OrderDateParts {
+  year: number;
+  month: number;
+  day: number;
+}
 
-const SetOrderPage: React.FC = () => {
-  const [loading, setLoading] = useState(false);
+function getOrderDateParts(dateValue: string): OrderDateParts {
+  const match = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(dateValue);
+  if (match) {
+    return {
+      year: Number(match[1]),
+      month: Number(match[2]),
+      day: Number(match[3]),
+    };
+  }
+
+  const now = new Date();
+  return {
+    year: now.getFullYear(),
+    month: now.getMonth() + 1,
+    day: now.getDate(),
+  };
+}
+
+const EditOrderPage: React.FC = () => {
+  const [loading, setLoading] = useState(true);
   const [customName, setCustomName] = useState("");
-  const [date, setDate] = useState(`${year}-${month}-${day}`);
+  const [time, setTime] = useState("");
   const [flowerDateOption, setFlowerDateOption] = useState<any>();
+  const [summary, setSummary] = useState<any>({});
   const [form] = Form.useForm();
   const searchParams = useSearchParams();
   const item = searchParams.get("item");
-  const [time, setTime] = useState("");
   const [saveStatus, setSaveStatus] = useState<
     "success" | "failed" | "pending"
   >("pending");
 
-  const saveData = async (formValue: any) => {
-    if (!customName) {
+  const saveData = async (formValue: any, showSuccess = false) => {
+    if (!customName.trim()) {
       message.error("客户姓名为必填！！！");
       return;
     }
+
+    const dateParts = getOrderDateParts(time);
+    const formValueWithSummary = {
+      ...formValue,
+      customFee: formValue?.customFee ?? summary?.CustomFee ?? 0,
+      shippingFee: formValue?.shippingFee ?? summary?.ShippingFee ?? 0,
+      packagingFee: formValue?.packagingFee ?? summary?.PackagingFee ?? 0,
+      certificateFee:
+        formValue?.certificateFee ?? summary?.CertificateFee ?? 0,
+      fumigationFee:
+        formValue?.fumigationFee ?? summary?.FumigationFee ?? 0,
+      money: formValue?.money ?? summary?.Money ?? "",
+    };
+
+    setSaveStatus("pending");
+
     try {
       const response = await fetch("/api/uploadOrderExcel", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           customName,
-          year,
-          month,
-          day,
-          formValue,
+          year: dateParts.year,
+          month: dateParts.month,
+          day: dateParts.day,
+          formValue: formValueWithSummary,
         }),
         cache: "no-store",
       });
+
+      const result = await response.json().catch(() => ({}));
+
       if (response.ok) {
-        setSaveStatus("success"); // 保存成功，设为绿色
+        setSaveStatus("success");
+        if (showSuccess) {
+          message.success("保存成功");
+        }
       } else {
-        setSaveStatus("failed"); // 保存失败，设为灰色
+        setSaveStatus("failed");
+        if (showSuccess) {
+          message.error(result.error || "保存失败");
+        }
       }
-    } catch (error: any) {
+    } catch (error) {
       setSaveStatus("failed");
-      message.error("自动保存失败");
-    }
-  };
-
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const throttledSaveData = useCallback(throttle(saveData, 2000), [customName]);
-
-  // 修改 onValuesChange 使用节流后的函数
-  const onValuesChange = (changedValues: any, allValues: any) => {
-    setSaveStatus("pending"); // 设为等待保存状态
-    throttledSaveData(allValues); // 使用节流后的保存函数
-  };
-
-  useEffect(() => {
-    setLoading(true);
-    async function fetchFlowerDate() {
-      try {
-        const response = await fetch("/api/getFlowerDate");
-        const data = await response.json();
-        const result: any = [];
-        Object.values(data).forEach((i: any) => {
-          result.push(...i);
-        });
-        setFlowerDateOption(
-          result.map((i: any) => ({
-            key: `${i.Name}`,
-            value: `${i.id}_${i.Name}_${i.Name_En}_${i.BotanicalName}_${i.Packing}${i.Packing_Unit}`,
-            label: `${i.Name}_${i.Name_En}_${i.BotanicalName}`,
-          }))
-        );
-        setLoading(false);
-      } catch (err) {
-        setLoading(false);
+      console.error("保存订单失败:", error);
+      if (showSuccess) {
+        message.error("保存请求失败");
       }
     }
+  };
 
-    fetchFlowerDate();
-  }, []);
+  // 保留节流函数，但每次执行时读取最新的客户名、日期和汇总数据。
+  const saveDataRef = useRef(saveData);
+  useEffect(() => {
+    saveDataRef.current = saveData;
+  });
 
-  // 显示保存状态的提示灯颜色
-  const getSaveStatusColor = () => {
-    if (saveStatus === "success") {
-      return "green"; // 保存成功，绿色
-    } else if (saveStatus === "failed") {
-      return "red"; // 保存失败，灰色
-    }
-    return "orange"; // 正在保存，橙色
+  const throttledSaveData = useMemo(
+    () =>
+      throttle((values: any) => {
+        void saveDataRef.current(values);
+      }, 2000),
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      throttledSaveData.cancel();
+    };
+  }, [throttledSaveData]);
+
+  const onValuesChange = (_changedValues: any, allValues: any) => {
+    setSaveStatus("pending");
+    throttledSaveData(allValues);
   };
 
   useEffect(() => {
-    async function fetchOrderData() {
+    let cancelled = false;
+
+    async function loadOrder() {
+      if (!item) {
+        if (!cancelled) {
+          message.error("缺少订单参数");
+          setLoading(false);
+        }
+        return;
+      }
+
+      setLoading(true);
+
       try {
-        const response = await fetch(
-          `/api/getOneExcel?filePath=${encodeURIComponent(item as any)}`
+        const [flowerResponse, orderResponse] = await Promise.all([
+          fetch("/api/getFlowerDate", { cache: "no-store" }),
+          fetch(
+            `/api/getOneExcel?filePath=${encodeURIComponent(item)}`,
+            { cache: "no-store" }
+          ),
+        ]);
+
+        const flowerData = await flowerResponse.json().catch(() => null);
+        const orderData = await orderResponse.json().catch(() => null);
+
+        if (!flowerResponse.ok) {
+          throw new Error(flowerData?.error || "读取花材目录失败");
+        }
+        if (!orderResponse.ok) {
+          throw new Error(orderData?.error || "读取订单失败");
+        }
+
+        const result: any[] = [];
+        Object.values(flowerData || {}).forEach((sheet: any) => {
+          if (Array.isArray(sheet)) {
+            result.push(...sheet);
+          }
+        });
+
+        if (cancelled) return;
+
+        setFlowerDateOption(
+          result
+            .filter((flower) => flower?.Name)
+            .map((i: any) => ({
+              key: `${i.Name}`,
+              value: `${i.id}_${i.Name}_${i.Name_En}_${i.BotanicalName}_${i.Packing}${i.Packing_Unit}`,
+              label: `${i.Name}_${i.Name_En}_${i.BotanicalName}`,
+            }))
         );
-        setCustomName(item?.split("_")[0] as any);
-        setTime(item?.split("_")[1].split(".")[0] as any);
-        const data = await response.json();
-        console.log("====================================");
-        console.log(data);
-        console.log("====================================");
+        setCustomName(item.split("_")[0] || "");
+        setTime(item.split("_")[1]?.split(".")[0] || "");
+        setSummary(orderData?.summary || {});
         form.setFieldsValue({
-          Order: data.orders,
+          Order: orderData?.orders || [],
         });
       } catch (error) {
-        console.error("Error fetching order data:", error);
+        console.error("加载编辑订单失败:", error);
+        if (!cancelled) {
+          message.error(
+            error instanceof Error ? error.message : "加载订单失败"
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     }
-    fetchOrderData();
-  }, []);
+
+    void loadOrder();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [form, item]);
+
+  const getSaveStatusColor = () => {
+    if (saveStatus === "success") {
+      return "green";
+    }
+    if (saveStatus === "failed") {
+      return "red";
+    }
+    return "orange";
+  };
 
   const handleKeyDown = (e: any) => {
     if (e.key === "Enter") {
-      e.preventDefault(); // 阻止默认行为
+      e.preventDefault();
     }
   };
 
@@ -156,12 +248,10 @@ const SetOrderPage: React.FC = () => {
               <Input
                 disabled={true}
                 size="large"
-                value={date}
-                onChange={(e) => setDate(e.target.value)}
+                value={time}
               />
             </Col>
             <Col xs={24} sm={12} md={8}>
-              {/* 显示保存状态提示灯 */}
               <div style={{ display: "flex", alignItems: "center" }}>
                 <span>保存状态：</span>
                 <div
@@ -178,7 +268,10 @@ const SetOrderPage: React.FC = () => {
           </Row>
           <Form
             name="dynamic_form_nest_item"
-            onValuesChange={onValuesChange} // 监听表单变化
+            onValuesChange={onValuesChange}
+            onFinish={(values) => {
+              void saveData(values, true);
+            }}
             autoComplete="off"
             layout="vertical"
             form={form}
@@ -273,4 +366,4 @@ const SetOrderPage: React.FC = () => {
   );
 };
 
-export default SetOrderPage;
+export default EditOrderPage;

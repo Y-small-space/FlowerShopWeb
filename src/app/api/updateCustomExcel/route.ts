@@ -1,101 +1,93 @@
 import { NextRequest, NextResponse } from "next/server";
-import { Octokit } from "@octokit/rest";
 import * as XLSX from "xlsx";
+import { DATA_PATHS } from "@/lib/data-paths";
+import {
+  isNotFoundError,
+  readDataFile,
+  StorageValidationError,
+  writeDataFile,
+} from "@/lib/storage";
 
-const octokit = new Octokit({ auth: process.env.GITHUB_TOKEN });
-const owner = "Y-small-space";
-const repo = "DB";
-const filePath = "DateBase/customs/customs.xlsx"; // 文件路径
-
-// 上传或更新 Excel 文件到 GitHub
-const uploadToGitHub = async (content: Buffer, path: string, sha?: string) => {
-  try {
-    await octokit.repos.createOrUpdateFileContents({
-      owner,
-      repo,
-      path,
-      message: sha ? `Update ${path}` : `Create ${path}`,
-      content: content.toString("base64"),
-      sha,
-    });
-  } catch (error) {
-    console.error("Error uploading file to GitHub:", error);
-    throw error;
-  }
-};
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
-  const { orders } = await request.json(); // 接收订单数据
-
-  // 转换订单数据为符合要求的格式
-  const updatedData = orders.map((order: any) => ({
-    name: order.customer,
-    ...order.order.reduce((acc: any, order: string, index: number) => ({
-      ...acc,
-      [`Order ${index + 1}`]: order,
-    }), {}),
-  }));
-
-  // 创建 Excel 工作簿并添加数据
-  const worksheet = XLSX.utils.json_to_sheet(updatedData);
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, "Orders");
-
-  // 转换为 buffer 以便上传
-  const fileContent = XLSX.write(workbook, {
-    type: "buffer",
-    bookType: "xlsx",
-  });
-
   try {
-    // 尝试获取现有文件的 SHA 值
-    const response = await octokit.repos.getContent({
-      owner,
-      repo,
-      path: filePath,
-    });
+    const body = await request.json();
 
-    // 检查返回的数据是否是文件
-    if (Array.isArray(response.data)) {
-      throw new Error("Path is a directory or invalid.");
-    }
-
-    const { sha } = response.data as { sha: string }; // 类型断言为文件类型
-
-    // 更新文件
-    await uploadToGitHub(fileContent, filePath, sha);
-  } catch (error: any) {
-    if (error.status === 404) {
-      // 文件不存在，创建新文件
-      await uploadToGitHub(fileContent, filePath);
-    } else {
-      console.error("Error checking file existence:", error);
+    if (!Array.isArray(body?.orders)) {
       return NextResponse.json(
-        { error: "Error updating file on GitHub" },
-        { status: 500 }
+        { error: "orders 必须是数组" },
+        { status: 400 }
       );
     }
-  }
 
-  return NextResponse.json({ message: "File uploaded/updated successfully" });
+    // 转换订单数据为符合要求的格式。
+    const updatedData = body.orders.map((order: any) => {
+      if (
+        typeof order?.customer !== "string" ||
+        !Array.isArray(order?.order)
+      ) {
+        throw new StorageValidationError("订单数据格式不正确");
+      }
+
+      return {
+        name: order.customer,
+        ...order.order.reduce(
+          (accumulator: any, item: string, index: number) => ({
+            ...accumulator,
+            [`Order ${index + 1}`]: item,
+          }),
+          {}
+        ),
+      };
+    });
+
+    const worksheet = XLSX.utils.json_to_sheet(updatedData);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Orders");
+
+    const fileContent = XLSX.write(workbook, {
+      type: "buffer",
+      bookType: "xlsx",
+    }) as Buffer;
+
+    await writeDataFile(DATA_PATHS.customsExcel, fileContent);
+
+    return NextResponse.json({
+      message: "客户 Excel 更新成功",
+    });
+  } catch (error) {
+    if (error instanceof StorageValidationError) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+
+    console.error("更新客户 Excel 失败:", error);
+    return NextResponse.json(
+      { error: "更新客户 Excel 失败" },
+      { status: 500 }
+    );
+  }
 }
 
 export async function GET() {
-  // 获取文件用于前端下载
   try {
-    const { data: fileContent }: { data: any } = await octokit.repos.getContent({
-      owner,
-      repo,
-      path: filePath,
+    const fileContent = await readDataFile(DATA_PATHS.customsExcel);
+
+    return NextResponse.json({
+      fileBuffer: fileContent.toString("base64"),
     });
-    const content: any = fileContent?.content;
-    if (!content) return;
-    const fileBuffer = Buffer.from(content, "base64");
-    return NextResponse.json({ fileBuffer: fileBuffer.toString("base64") });
   } catch (error) {
-    console.error("Error fetching file from GitHub:", error);
+    if (isNotFoundError(error)) {
+      return NextResponse.json(
+        { error: "客户 Excel 文件不存在，请先更新客户 Excel" },
+        { status: 404 }
+      );
+    }
+
+    console.error("读取客户 Excel 失败:", error);
     return NextResponse.json(
-      { error: "Error fetching file from GitHub" },
+      { error: "读取客户 Excel 失败" },
       { status: 500 }
     );
   }

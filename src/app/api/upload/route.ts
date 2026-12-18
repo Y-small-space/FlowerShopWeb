@@ -1,247 +1,283 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { Octokit } from '@octokit/rest'; // GitHub API 客户端库
-import Busboy from 'busboy'; // 处理 multipart/form-data 数据的库
-import JSZip from 'jszip'; // 处理 ZIP 文件的库
-import { Readable } from 'stream'; // Node.js 中的 stream 模块，用于处理流数据
-import pLimit from 'p-limit'; // 控制并发操作的库
-import path from "path";
-import fs from "fs";
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { NextRequest, NextResponse } from "next/server";
+import JSZip from "jszip";
+import * as XLSX from "xlsx";
+import { DATA_PATHS } from "@/lib/data-paths";
+import {
+  assertSafeFilename,
+  isNotFoundError,
+  resolveDataPath,
+  StorageValidationError,
+} from "@/lib/storage";
 
-// 创建 Octokit 实例，使用 GitHub Token 进行身份验证
-const octokit = new Octokit({ auth: process.env.GITHUB_TOKEN });
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
-// 设置并发限制为 1，防止多个请求同时执行
-const limit = pLimit(1);
+const IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp", ".gif"] as const;
+const MAX_IMAGE_COUNT = 5000;
 
-const uploadDir = path.join(process.cwd(), 'uploads/图片库.zip');
+const DEFAULT_MAX_UPLOAD_BYTES = 500 * 1024 * 1024;
+const DEFAULT_MAX_EXTRACTED_BYTES = 1024 * 1024 * 1024;
+
+function getByteLimit(environmentName: string, fallback: number): number {
+  const configured = Number.parseInt(
+    process.env[environmentName] ?? "",
+    10
+  );
+
+  return Number.isFinite(configured) && configured > 0
+    ? configured
+    : fallback;
+}
+
+function isUploadedFile(value: FormDataEntryValue | null): value is File {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    "arrayBuffer" in value &&
+    "name" in value &&
+    "size" in value
+  );
+}
+
+async function pathExists(targetPath: string): Promise<boolean> {
+  try {
+    await stat(targetPath);
+    return true;
+  } catch (error) {
+    if (isNotFoundError(error)) return false;
+    throw error;
+  }
+}
+
+async function installCatalog(
+  stagingDirectory: string,
+  flowersDirectory: string,
+  backupDirectory: string
+): Promise<void> {
+  let movedExistingDirectory = false;
+
+  if (await pathExists(flowersDirectory)) {
+    // 只保留一份上一次的目录，便于误上传时人工恢复。
+    await rm(backupDirectory, { recursive: true, force: true });
+    await rename(flowersDirectory, backupDirectory);
+    movedExistingDirectory = true;
+  }
+
+  try {
+    await rename(stagingDirectory, flowersDirectory);
+  } catch (error) {
+    if (movedExistingDirectory) {
+      await rename(backupDirectory, flowersDirectory).catch(
+        (rollbackError) => {
+          console.error("恢复旧花材目录失败:", rollbackError);
+        }
+      );
+    }
+
+    throw error;
+  }
+}
 
 export async function POST(request: NextRequest) {
-  // 解析请求体中的 form-data
-  const formData = await parseFormData(request);
-  // 从 formData 中获取上传的 Excel 文件和 ZIP 文件
-  const flowerExcel = formData['flowerExcel'] as { name: string, data: Buffer } | undefined;
-  const zipFile: any = formData['zipFile'] as { name: string, data: Buffer } | undefined;
-  // const zipFile: any = await unzipFile(uploadDir);
-
-  // 输出文件信息到控制台，方便调试
-  console.log('flowerExcel:', flowerExcel);
-  console.log('zipFile:', zipFile);
-
-  // 如果文件缺失，返回错误响应
-  if (!flowerExcel || !zipFile) {
-    return NextResponse.json({ message: 'Missing files' }, { status: 400 });
-  }
+  let stagingDirectory: string | undefined;
 
   try {
-    // 确保 flowerExcel 数据是 Buffer 类型
-    if (!Buffer.isBuffer(flowerExcel.data)) {
-      throw new Error('flowerExcel.data is not a Buffer');
+    const formData = await request.formData();
+    const flowerExcel = formData.get("flowerExcel");
+    const zipFile = formData.get("zipFile");
+
+    if (!isUploadedFile(flowerExcel) || !isUploadedFile(zipFile)) {
+      return NextResponse.json(
+        { message: "必须同时上传花材 Excel 和图片压缩包" },
+        { status: 400 }
+      );
     }
 
-    // 删除 GitHub 中目标目录的所有文件（如有）
-    await deleteFilesInDirectory('DateBase/flawers');
-
-    // 上传 Excel 文件到 GitHub 仓库
-    const ExcelRes = await octokit.request('PUT /repos/{owner}/{repo}/contents/{path}', {
-      owner: 'Y-small-space', // GitHub 仓库所有者
-      repo: 'DB', // GitHub 仓库名称
-      path: `DateBase/flawers/flower.xlsx`, // 上传文件的路径
-      message: 'Upload flowerExcel', // 提交信息
-      content: flowerExcel.data.toString('base64'), // 文件内容以 base64 编码
-    });
-
-    console.log('ExcelRes:', ExcelRes);
-
-    // 等待 2 秒，确保删除操作完成
-    await new Promise(resolve => setTimeout(resolve, 2000));
-
-    // 使用 JSZip 解压上传的 ZIP 文件
-    const zip = new JSZip();
-    const zipData = await zip.loadAsync(zipFile.data);
-
-    const uploadPromises: any = [];
-
-    // 遍历 ZIP 文件中的每个文件
-    zipData.forEach((relativePath, file) => {
-      // 如果是目录或无关文件则跳过
-      if (file.dir || relativePath.startsWith('__MACOSX') || relativePath.endsWith('.DS_Store')) {
-        return;
-      }
-
-      // 上传每个文件到 GitHub，使用并发限制
-      uploadPromises.push(limit(async () => {
-        // 获取文件的二进制数据
-        const fileData = await file.async('nodebuffer');
-
-        // 提取文件夹名称和文件名
-        const folderName = relativePath.split('/')[1]; // 获取文件夹名称
-        const originalFileName = relativePath.split('/').pop(); // 获取文件名
-        const newFileName = `${originalFileName}`; // 生成新的文件名
-        const githubPath = `DateBase/flawers/${newFileName}`; // 文件上传到 GitHub 的路径
-
-        try {
-          // 上传文件到 GitHub
-          await octokit.request('PUT /repos/{owner}/{repo}/contents/{path}', {
-            owner: 'Y-small-space',
-            repo: 'DB',
-            path: githubPath,
-            message: `Upload ${newFileName}`, // 提交信息
-            content: fileData.toString('base64'), // 文件内容以 base64 编码
-          });
-          console.log('File updated successfully!!!', githubPath);
-        } catch (error: any) {
-          // 如果发生冲突错误（文件已存在）
-          if (error.status === 409) {
-            console.error('Conflict error occurred. Retry fetching the latest SHA and updating the file.');
-            // 获取已有文件的 SHA 值
-            const response = await octokit.request('GET /repos/{owner}/{repo}/contents/{path}', {
-              owner: 'Y-small-space',
-              repo: 'DB',
-              path: githubPath,
-            });
-            const existingFileSha: any = (response.data as any).sha;
-            // 使用最新的 SHA 值再次尝试更新文件
-            await octokit.request('PUT /repos/{owner}/{repo}/contents/{path}', {
-              owner: 'Y-small-space',
-              repo: 'DB',
-              path: githubPath,
-              message: `Update ${newFileName}`,
-              content: fileData.toString('base64'),
-              sha: existingFileSha, // 传递 SHA 值覆盖文件
-            });
-            console.log('File updated successfully after retry!!!', githubPath);
-          }
-        }
-      }));
-    });
-
-    // 执行所有上传操作
-    const ZipRes = await Promise.all(uploadPromises);
-    console.log('zipRes:', ZipRes);
-
-    // 返回上传成功的响应
-    return NextResponse.json({ message: 'Files uploaded successfully' });
-  } catch (error: any) {
-    // 错误处理
-    console.error(error);
-    return NextResponse.json({ message: 'Upload failed', error: error.message }, { status: 500 });
-  }
-}
-
-// 解析 multipart/form-data 数据
-async function parseFormData(request: NextRequest) {
-  console.log('Starting to parse form data');
-
-  // 创建 busboy 实例，指定 headers
-  const busboy = Busboy({ headers: { 'content-type': request.headers.get('content-type') || '' } });
-  const formData: { [key: string]: any } = {};
-
-  return new Promise<any>((resolve, reject) => {
-    // 监听文件事件
-    busboy.on('file', (fieldname: any, file: any, filename: any, encoding: any, mimetype: any) => {
-      console.log(`File event: fieldname=${fieldname}, filename=${filename}, encoding=${encoding}, mimetype=${mimetype}`);
-
-      const chunks: any = [];
-      file.on('data', (data: any) => {
-        // console.log(`Received data chunk of size: ${data.length}`);
-        chunks.push(data);
-      });
-
-      // 文件接收完毕
-      file.on('end', () => {
-        console.log(`Finished receiving file: ${filename}`);
-        const fileData = Buffer.concat(chunks); // 合并所有 Buffer 块
-        formData[fieldname] = { name: filename, data: fileData };
-      });
-    });
-
-    // 监听字段事件
-    busboy.on('field', (fieldname, value) => {
-      console.log(`Field event: fieldname=${fieldname}, value=${value}`);
-      formData[fieldname] = value;
-    });
-
-    // 解析结束事件
-    busboy.on('finish', () => {
-      console.log('Finished parsing form data');
-      resolve(formData);
-    });
-
-    // 错误事件
-    busboy.on('error', (error) => {
-      console.error('Error occurred while parsing form data:', error);
-      reject(error);
-    });
-
-    // 将请求体数据流导入 busboy
-    Readable.from(request.body as any).pipe(busboy);
-  });
-}
-
-// 删除 GitHub 目录中的所有文件
-async function deleteFilesInDirectory(directoryPath: string) {
-  try {
-    // 获取目录下的文件列表
-    const response = await octokit.request('GET /repos/{owner}/{repo}/contents/{path}', {
-      owner: 'Y-small-space',
-      repo: 'DB',
-      path: directoryPath,
-    });
-
-    // 如果目录包含文件
-    if (Array.isArray(response.data)) {
-      for (const file of response.data) {
-        if (file.type === 'dir') {
-          // 递归删除子目录中的文件
-          await deleteFilesInDirectory(file.path);
-        } else {
-          // 删除文件
-          const res = await octokit.request('DELETE /repos/{owner}/{repo}/contents/{path}', {
-            owner: 'Y-small-space',
-            repo: 'DB',
-            path: file.path,
-            message: `Delete ${file.path}`,
-            sha: file.sha, // 提供文件的 SHA 值以便删除
-          });
-          console.log('DeleteRes:', res);
-        }
-      }
+    if (flowerExcel.size === 0 || zipFile.size === 0) {
+      return NextResponse.json(
+        { message: "上传的文件不能为空" },
+        { status: 400 }
+      );
     }
-  } catch (error) {
-    // 处理错误
-    console.error('Error deleting files:', error);
-  }
-}
 
-async function getFileFromGitHub() {
-  try {
-    const { data }: any = await octokit.repos.getContent({
-      owner: "Y-small-space", // GitHub 仓库所有者
-      repo: "DB", // GitHub 仓库名称
-      path: "DateBase/flower.zip", // 文件上传的路径
+    const maxUploadBytes = getByteLimit(
+      "MAX_UPLOAD_BYTES",
+      DEFAULT_MAX_UPLOAD_BYTES
+    );
+
+    if (flowerExcel.size + zipFile.size > maxUploadBytes) {
+      return NextResponse.json(
+        { message: "上传文件总大小超过限制" },
+        { status: 413 }
+      );
+    }
+
+    const excelExtension = path.extname(flowerExcel.name).toLowerCase();
+    const zipExtension = path.extname(zipFile.name).toLowerCase();
+
+    if (excelExtension !== ".xlsx" && excelExtension !== ".xls") {
+      return NextResponse.json(
+        { message: "花材目录必须是 Excel 文件" },
+        { status: 400 }
+      );
+    }
+
+    if (zipExtension !== ".zip") {
+      return NextResponse.json(
+        { message: "图片文件必须是 ZIP 压缩包" },
+        { status: 400 }
+      );
+    }
+
+    const flowerExcelBuffer = Buffer.from(
+      await flowerExcel.arrayBuffer()
+    );
+    const zipBuffer = Buffer.from(await zipFile.arrayBuffer());
+
+    try {
+      const workbook = XLSX.read(flowerExcelBuffer, { type: "buffer" });
+      if (workbook.SheetNames.length === 0) {
+        throw new Error("empty workbook");
+      }
+    } catch {
+      return NextResponse.json(
+        { message: "花材 Excel 无法解析" },
+        { status: 400 }
+      );
+    }
+
+    let zip: JSZip;
+    try {
+      zip = await JSZip.loadAsync(zipBuffer);
+    } catch {
+      return NextResponse.json(
+        { message: "ZIP 压缩包无法解析" },
+        { status: 400 }
+      );
+    }
+
+    const flowersDirectory = resolveDataPath(DATA_PATHS.flowersDirectory);
+    const dataBaseDirectory = path.dirname(flowersDirectory);
+    const backupDirectory = path.join(
+      dataBaseDirectory,
+      ".flawers-backup"
+    );
+
+    stagingDirectory = path.join(
+      dataBaseDirectory,
+      `.flawers-upload-${randomUUID()}`
+    );
+
+    await mkdir(stagingDirectory, { recursive: true });
+    await writeFile(
+      path.join(stagingDirectory, "flower.xlsx"),
+      flowerExcelBuffer
+    );
+
+    const maxExtractedBytes = getByteLimit(
+      "MAX_EXTRACTED_BYTES",
+      DEFAULT_MAX_EXTRACTED_BYTES
+    );
+    const seenImageNames = new Set<string>();
+    let imageCount = 0;
+    let extractedBytes = 0;
+
+    for (const [entryName, entry] of Object.entries(zip.files)) {
+      if (entry.dir) continue;
+
+      const normalizedEntryName = entryName.replace(/\\/g, "/");
+      if (
+        normalizedEntryName.startsWith("__MACOSX/") ||
+        normalizedEntryName
+          .split("/")
+          .some((segment) => segment.startsWith("."))
+      ) {
+        continue;
+      }
+
+      const baseName = path.posix.basename(normalizedEntryName);
+      const extension = path.posix.extname(baseName).toLowerCase();
+
+      if (
+        !(IMAGE_EXTENSIONS as readonly string[]).includes(extension)
+      ) {
+        continue;
+      }
+
+      imageCount += 1;
+      if (imageCount > MAX_IMAGE_COUNT) {
+        return NextResponse.json(
+          { message: "压缩包中的图片数量超过限制" },
+          { status: 413 }
+        );
+      }
+
+      const safeName = assertSafeFilename(baseName, IMAGE_EXTENSIONS);
+      const deduplicationKey = safeName.toLowerCase();
+
+      if (seenImageNames.has(deduplicationKey)) {
+        throw new StorageValidationError(
+          `压缩包中存在重名图片: ${safeName}`
+        );
+      }
+
+      seenImageNames.add(deduplicationKey);
+
+      const imageBuffer = await entry.async("nodebuffer");
+      extractedBytes += imageBuffer.length;
+
+      if (extractedBytes > maxExtractedBytes) {
+        return NextResponse.json(
+          { message: "压缩包解压后的图片总大小超过限制" },
+          { status: 413 }
+        );
+      }
+
+      await writeFile(
+        path.join(stagingDirectory, safeName),
+        imageBuffer
+      );
+    }
+
+    if (imageCount === 0) {
+      return NextResponse.json(
+        { message: "压缩包中没有找到支持的图片文件" },
+        { status: 400 }
+      );
+    }
+
+    await installCatalog(
+      stagingDirectory,
+      flowersDirectory,
+      backupDirectory
+    );
+
+    return NextResponse.json({
+      message: "花材目录和图片上传成功",
+      imageCount,
     });
-
-    // GitHub API 返回的文件是 base64 编码的内容
-    const fileContent: any = Buffer.from(data?.content, 'base64');
-
-    // 将文件保存到本地（或进行其他处理）
-    const filePathToSave = path.join(__dirname, 'downloaded.zip');
-    fs.writeFileSync(filePathToSave, fileContent);
-    console.log(`文件已保存到: ${filePathToSave}`);
-
-    return filePathToSave;
   } catch (error) {
-    console.error('GitHub 文件获取失败:', error);
-    throw error;
-  }
-}
+    if (error instanceof StorageValidationError) {
+      return NextResponse.json(
+        { message: error.message },
+        { status: 400 }
+      );
+    }
 
-async function unzipFile(zipFilePath: any) {
-  try {
-    const zipData: any = fs.readFileSync(zipFilePath);  // 读取压缩包
-    return zipData
-  } catch (error) {
-    console.error('解压文件时出错:', error);
-    throw error;
+    console.error("上传花材数据失败:", error);
+    return NextResponse.json(
+      { message: "上传花材数据失败" },
+      { status: 500 }
+    );
+  } finally {
+    if (stagingDirectory) {
+      await rm(stagingDirectory, {
+        recursive: true,
+        force: true,
+      }).catch(() => undefined);
+    }
   }
 }

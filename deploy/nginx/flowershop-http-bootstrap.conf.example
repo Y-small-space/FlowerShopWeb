@@ -1,0 +1,26 @@
+# Temporary HTTP-only config used while obtaining the first TLS certificate.
+# Replace flowers.example.com before use, then replace this file with
+# flowershop.conf.example after the certificate has been issued.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name flowers.example.com;
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/html;
+        auth_basic off;
+    }
+
+    auth_basic "FlowerShop";
+    auth_basic_user_file /etc/nginx/.htpasswd-flowershop;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}

@@ -1,16 +1,9 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  // webpack(config) {
-  //   config.module.rules.push({
-  //     test: /\.css$/,
-  //     use: ['style-loader', 'css-loader'],
-  //   });
-
-  //   return config;
-  // },
+  poweredByHeader: false,
   experimental: {
-    optimizePackageImports: ['@mantine/core', '@mantine/hooks'],
-  }
+    optimizePackageImports: ["@mantine/core", "@mantine/hooks"],
+  },
 };
 
 export default nextConfig;

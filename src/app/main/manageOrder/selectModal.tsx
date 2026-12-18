@@ -47,9 +47,16 @@ const SelectModal = (props: any) => {
 
   const updatedFlowers = addCategoryToFlowers(initialValues, flowerDate);
 
-  const handleOk = () => {
+  const handleOk = async () => {
     setLoading(true);
-    exportExcel(selectValue, updatedFlowers, initialValues);
+    try {
+      await exportExcel(selectValue, updatedFlowers, initialValues);
+    } catch (error) {
+      console.error("导出 Excel 失败:", error);
+      message.error("导出失败，请检查图片是否存在");
+    } finally {
+      setLoading(false);
+    }
   };
   const handleCancel = () => {
     setIsModalOpen(false);
@@ -123,46 +130,57 @@ const SelectModal = (props: any) => {
     // 设置数据行的起始行号
     let currentRow = selectedFields.includes("表头") ? 9 : 2; // 数据行从第9行开始
     // 添加数据行
-    console.log(data);
     for (const item of data) {
       const row = [];
       if (selectedFields.includes("图片")) {
-        // 根据 flowerDate 获取图片 URL
-        const imageUrl1 = `https://raw.githubusercontent.com/Y-small-space/DB/main/DateBase/flawers/${
-          item.FlowerName.split("_")[0]
-        }.jpg`;
-        const imageUrl2 = `https://raw.githubusercontent.com/Y-small-space/DB/main/DateBase/flawers/${
-          item.FlowerName.split("_")[0]
-        }.png`;
-        const imageUrl3 = `https://raw.githubusercontent.com/Y-small-space/DB/main/DateBase/flawers/notfound.png`;
+        const flowerImageId = item.FlowerName?.split("_")[0];
+        const imageUrls: {
+          url: string;
+          extension: "jpeg" | "png";
+        }[] = [];
 
-        // 下载图片为 buffer
-        let imageResponse;
-        try {
-          // 尝试下载第一个图片链接
-          imageResponse = await axios.get(imageUrl1, {
-            responseType: "arraybuffer",
-          });
-          console.log(imageUrl1);
-        } catch (error) {
-          // 第一个图片请求失败，尝试下载第二个图片链接
+        if (flowerImageId) {
+          imageUrls.push(
+            {
+              url: `/api/flower-image/${encodeURIComponent(flowerImageId)}.jpg`,
+              extension: "jpeg",
+            },
+            {
+              url: `/api/flower-image/${encodeURIComponent(flowerImageId)}.png`,
+              extension: "png",
+            }
+          );
+        }
+
+        imageUrls.push({
+          url: "/api/flower-image/notfound.png",
+          extension: "png",
+        });
+
+        // 图片现在由当前应用服务器提供，不再依赖 GitHub。
+        let imageResponse: { data: ArrayBuffer } | undefined;
+        let imageExtension: "jpeg" | "png" = "jpeg";
+
+        for (const imageUrl of imageUrls) {
           try {
-            imageResponse = await axios.get(imageUrl2, {
+            imageResponse = await axios.get(imageUrl.url, {
               responseType: "arraybuffer",
             });
-            console.log(imageUrl2);
-          } catch (error) {
-            imageResponse = await axios.get(imageUrl3, {
-              responseType: "arraybuffer",
-            });
-            console.log(imageUrl3);
+            imageExtension = imageUrl.extension;
+            break;
+          } catch {
+            // 尝试下一张备选图片。
           }
+        }
+
+        if (!imageResponse) {
+          throw new Error(`无法读取花材图片: ${flowerImageId || "unknown"}`);
         }
 
         // 添加图片到工作簿
         const imageId = workbook.addImage({
           buffer: imageResponse.data,
-          extension: "jpeg",
+          extension: imageExtension,
         });
         if (selectedFields.includes("箱单号")) row.push(item?.PackageID);
         row.push(""); // 在图片单元格填充一个空字符串
@@ -377,7 +395,6 @@ const SelectModal = (props: any) => {
     const buffer = await workbook.xlsx.writeBuffer();
     saveAs(new Blob([buffer]), "Order.xlsx");
     message.success("打印成功！");
-    setLoading(false);
   };
 
   return (
