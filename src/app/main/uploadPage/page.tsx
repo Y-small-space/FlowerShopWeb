@@ -68,13 +68,23 @@ const PushDatePage = () => {
               required
             />
             <FileInput
-              label="花图片文件夹的压缩包"
+              label="花材图片 ZIP 压缩包"
               placeholder="请传入 ZIP 压缩包"
               onChange={setZipFile}
               accept=".zip"
               style={{ width: "300px" }}
               required
             />
+            <Text
+              size="sm"
+              style={{
+                color: "var(--mantine-color-dimmed)",
+                maxWidth: "620px",
+              }}
+            >
+              ZIP 中的图片可以直接放在根目录，也可以放在一层或多层文件夹内，
+              系统会自动查找并提取所有图片。不需要额外上传占位图。
+            </Text>
             <Button
               type="submit"
               variant="gradient"

@@ -139,7 +139,7 @@ const SelectModal = (props: any) => {
           extension: "jpeg" | "png";
         }[] = [];
 
-        if (flowerImageId) {
+        if (flowerImageId && flowerImageId !== "undefined") {
           imageUrls.push(
             {
               url: `/api/flower-image/${encodeURIComponent(flowerImageId)}.jpg`,
@@ -152,8 +152,9 @@ const SelectModal = (props: any) => {
           );
         }
 
+        // 占位图由应用自身提供，上传花材时不需要客户额外准备。
         imageUrls.push({
-          url: "/api/flower-image/notfound.png",
+          url: "/notfound.png",
           extension: "png",
         });
 
@@ -173,15 +174,17 @@ const SelectModal = (props: any) => {
           }
         }
 
-        if (!imageResponse) {
-          throw new Error(`无法读取花材图片: ${flowerImageId || "unknown"}`);
+        // 如果业务图片和内置占位图都读取失败，仍然继续导出，
+        // 只留空图片单元格，避免一份订单因为个别缺图整份导出失败。
+        let imageId: number | undefined;
+
+        if (imageResponse) {
+          imageId = workbook.addImage({
+            buffer: imageResponse.data,
+            extension: imageExtension,
+          });
         }
 
-        // 添加图片到工作簿
-        const imageId = workbook.addImage({
-          buffer: imageResponse.data,
-          extension: imageExtension,
-        });
         if (selectedFields.includes("箱单号")) row.push(item?.PackageID);
         row.push(""); // 在图片单元格填充一个空字符串
         if (selectedFields.includes("名称")) {
@@ -217,10 +220,12 @@ const SelectModal = (props: any) => {
         const addedRow = worksheet.addRow(row);
         addedRow.height = cellHeightInPoints / 1.34;
         // 插入图片到当前行的单元格
-        worksheet.addImage(imageId, {
-          tl: { col: 1, row: currentRow - 1 }, // 使用 currentRow - 1 确保图片与数据在同一行
-          ext: { width: cellWidthInPoints, height: cellHeightInPoints }, // 图片尺寸
-        });
+        if (imageId !== undefined) {
+          worksheet.addImage(imageId, {
+            tl: { col: 1, row: currentRow - 1 }, // 使用 currentRow - 1 确保图片与数据在同一行
+            ext: { width: cellWidthInPoints, height: cellHeightInPoints }, // 图片尺寸
+          });
+        }
       } else {
         // 继续添加数据列
         if (selectedFields.includes("箱单号")) row.push(item.PackageID);
